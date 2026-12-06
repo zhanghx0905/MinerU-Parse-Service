@@ -31,6 +31,7 @@ class Worker:
         warmup=warmup,
         client=None,
         fatal_exit=os._exit,
+        pool_id=None,
     ):
         if not queue_settings.worker_token:
             raise ValueError("WORKER_API_TOKEN is required")
@@ -47,6 +48,7 @@ class Worker:
             limits=httpx.Limits(max_connections=settings.parse_workers * 4 + 2),
         )
         self.id = uuid4().hex
+        self.pool_id = pool_id
         self.stop = threading.Event()
         self.fatal_exit = fatal_exit
         self.max_run_seconds = float(os.getenv("WORKER_MAX_RUN_SECONDS", "6000"))
@@ -56,6 +58,7 @@ class Worker:
             "/internal/worker/claim",
             json={
                 "worker_id": self.id,
+                "pool_id": self.pool_id,
                 "min_priority": min_priority,
                 "protocol_version": WORKER_PROTOCOL_VERSION,
                 "mineru_version": version("mineru"),
@@ -206,14 +209,14 @@ def main():
 RESTART_DELAY_SECONDS = 5
 
 
-def run_worker_process(settings, queue_settings, *, parse=parse_pdf):
+def run_worker_process(settings, queue_settings, *, pool_id=None, parse=parse_pdf):
     # Models and HTTP clients are created after spawn, never inherited from a
     # parent that may already have initialized CUDA or native library locks.
 
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    worker = Worker(settings, queue_settings, parse=parse)
+    worker = Worker(settings, queue_settings, parse=parse, pool_id=pool_id)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_args: worker.stop.set())
     worker.run()
@@ -225,6 +228,7 @@ class WorkerPool:
         self.config = queue_settings
         self.worker_target = worker_target
         self.context = multiprocessing.get_context("spawn")
+        self.id = uuid4().hex
         self.stop = threading.Event()
         self.children = {}
         self.retry_at = {}
@@ -235,6 +239,7 @@ class WorkerPool:
         child = self.context.Process(
             target=self.worker_target,
             args=(settings, self.config),
+            kwargs={"pool_id": self.id},
             name=f"mineru-{'vip' if priority else 'general'}-{slot}",
         )
         child.start()

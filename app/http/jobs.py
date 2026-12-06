@@ -83,6 +83,7 @@ async def metrics(request: Request):
 
 class Claim(BaseModel):
     worker_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    pool_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     model_revision: str = Field(max_length=200)
     mineru_version: str = Field(max_length=30)
     protocol_version: int = 1
@@ -98,7 +99,9 @@ async def claim(body: Claim, request: Request):
         raise HTTPException(409, "Worker model or parser version does not match coordinator")
     if body.protocol_version != WORKER_PROTOCOL_VERSION:
         raise HTTPException(409, "Worker protocol does not match; upgrade API and worker together")
-    job = await run_in_threadpool(service.store.claim, body.worker_id, body.min_priority)
+    job = await run_in_threadpool(
+        service.store.claim, body.worker_id, body.min_priority, pool_id=body.pool_id
+    )
     if job is None:
         return Response(status_code=204)
     return {

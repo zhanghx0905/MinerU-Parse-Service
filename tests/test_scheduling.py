@@ -87,6 +87,51 @@ def test_priority_then_fifo_without_page_or_age_heuristics(store):
     assert store.claim(uuid4().hex)["id"] == second["id"]
 
 
+def test_claim_prefers_lower_inflight_pages_even_with_more_running_jobs(store):
+    now = [1000.0]
+    store.clock = lambda: now[0]
+    heavy, light = uuid4().hex, uuid4().hex
+
+    def claim(pool):
+        return store.claim(uuid4().hex, pool_id=pool)
+
+    submit(store, pages=500)
+    assert claim(heavy)["pages"] == 500
+    for _ in range(2):
+        submit(store, pages=10)
+        assert claim(light)["pages"] == 10
+    light_slot = uuid4().hex
+    assert store.claim(light_slot, pool_id=light) is None
+    now[0] += 0.1
+    first, _ = submit(store, pages=100)
+    now[0] += 0.1
+    second, _ = submit(store, pages=200)
+
+    # A coordinator restart preserves the pool membership of live leases.
+    store = QueueStore(store.settings, store.config, clock=lambda: now[0])
+    assert claim(heavy) is None
+    assert store.claim(light_slot, pool_id=light)["id"] == first["id"]
+    assert store.claim(light_slot, pool_id=light) is None
+    assert claim(heavy)["id"] == second["id"]
+
+
+def test_balancing_respects_reserved_slots_and_expires_idle_claims(store):
+    now = [1000.0]
+    store.clock = lambda: now[0]
+    heavy, light = uuid4().hex, uuid4().hex
+    submit(store, pages=500)
+    store.claim(uuid4().hex, pool_id=heavy)
+    vip = uuid4().hex
+    assert store.claim(vip, 1, pool_id=light) is None
+
+    regular, _ = submit(store, pages=10)
+    assert store.claim(uuid4().hex, pool_id=heavy)["id"] == regular["id"]
+    urgent, _ = submit(store, pages=20, priority=1)
+    assert store.claim(uuid4().hex, pool_id=heavy) is None
+    now[0] += max(1.0, 3 * store.config.poll_seconds)
+    assert store.claim(uuid4().hex, pool_id=heavy)["id"] == urgent["id"]
+
+
 def test_six_general_and_two_reserved_slots_leave_capacity_for_urgent_jobs(store):
     for _ in range(8):
         submit(store)
@@ -129,6 +174,7 @@ def test_http_priority_and_reserved_claim_work_through_the_public_contract(tmp_p
         assert regular["priority"] == 0
         request = {
             "worker_id": uuid4().hex,
+            "pool_id": uuid4().hex,
             "model_revision": config.model_revision,
             "mineru_version": version("mineru"),
             "protocol_version": 3,

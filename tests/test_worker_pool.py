@@ -37,7 +37,7 @@ class BlockingEngine:
         pass
 
 
-def stub_worker(settings, queue_settings):
+def stub_worker(settings, queue_settings, *, pool_id):
     root = Path(os.environ["MINERU_TEST_GATE_DIR"])
     (root / f"ready-{os.getpid()}").write_text(
         json.dumps(
@@ -47,7 +47,7 @@ def stub_worker(settings, queue_settings):
             }
         )
     )
-    run_worker_process(settings, queue_settings, parse=BlockingEngine().parse)
+    run_worker_process(settings, queue_settings, pool_id=pool_id, parse=BlockingEngine().parse)
 
 
 def stub_pool(settings, queue_settings):

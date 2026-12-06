@@ -10,7 +10,7 @@ from threading import Lock
 
 from app.models import LEGACY_OPTIONS, TIERS
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _JOBS = """
 CREATE TABLE jobs (
     id TEXT PRIMARY KEY, dedup_key TEXT UNIQUE,
@@ -29,7 +29,10 @@ CREATE INDEX IF NOT EXISTS jobs_schedule ON jobs(state,priority DESC,queued,id);
 CREATE INDEX IF NOT EXISTS jobs_retention ON jobs(state,finished);
 CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS garbage (key TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, seen REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS workers (
+    id TEXT PRIMARY KEY, seen REAL NOT NULL,
+    pool_id TEXT, min_priority INTEGER NOT NULL DEFAULT 0, idle_until REAL
+);
 CREATE TABLE IF NOT EXISTS metrics (
     stage TEXT NOT NULL, tier TEXT NOT NULL,
     total REAL NOT NULL, buckets TEXT NOT NULL, PRIMARY KEY(stage,tier)
@@ -115,10 +118,16 @@ class QueueDatabase:
             ).fetchone()
             if existing:
                 row = connection.execute("SELECT version FROM schema_version").fetchone()
-                if row is None or row[0] not in {1, 2, 3, SCHEMA_VERSION}:
+                if row is None or row[0] not in {1, 2, 3, 4, SCHEMA_VERSION}:
                     raise ValueError("Unsupported queue schema version")
-                if row[0] != SCHEMA_VERSION:
+                if row[0] < 4:
                     _migrate_jobs(connection, row[0])
+                if row[0] < 5:
+                    connection.execute("ALTER TABLE workers ADD COLUMN pool_id TEXT")
+                    connection.execute(
+                        "ALTER TABLE workers ADD COLUMN min_priority INTEGER NOT NULL DEFAULT 0"
+                    )
+                    connection.execute("ALTER TABLE workers ADD COLUMN idle_until REAL")
             else:
                 connection.execute(_JOBS)
             # executescript implicitly commits; keep all DDL in this transaction.

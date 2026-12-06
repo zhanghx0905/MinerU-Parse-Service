@@ -147,7 +147,8 @@ def test_upgrade_preserves_tasks_leases_results_and_measurements(tmp_path, versi
         if current["state"] == "succeeded":
             assert storage.get(current["output_key"]) == b"published result"
     with store.connect() as connection:
-        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 4
+        migrated_version = connection.execute("SELECT version FROM schema_version").fetchone()[0]
+        assert migrated_version == database.SCHEMA_VERSION
         tables = {
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -197,6 +198,21 @@ def test_migration_failure_rolls_back_schema_and_all_data(tmp_path, version, mon
         assert not connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name='jobs_new'"
         ).fetchone()
+
+
+def test_upgrade_from_v4_preserves_live_worker_and_lease(tmp_path):
+    config, _, before = legacy_database(tmp_path, 3)
+    with sqlite3.connect(config.database) as connection:
+        database._migrate_jobs(connection, 3)
+        connection.execute("UPDATE schema_version SET version=4")
+    store = QueueStore(Settings(), config, clock=lambda: 100)
+    running = next(row for row in before if row["state"] == "running")
+    assert store.check_lease(running["id"], running["lease_token"])["worker_id"] == "worker"
+    with store.connect() as connection:
+        worker = connection.execute("SELECT * FROM workers WHERE id='worker'").fetchone()
+        assert worker["seen"] == 90
+        assert worker["pool_id"] is None
+        assert worker["idle_until"] is None
 
 
 def test_unknown_schema_is_rejected_without_modification(tmp_path):

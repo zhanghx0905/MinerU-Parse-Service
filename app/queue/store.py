@@ -218,22 +218,63 @@ class QueueStore(QueueDatabase):
             job["priority"] = priority
         return job
 
-    def claim(self, worker_id, min_priority=0):
+    @staticmethod
+    def _pool_can_claim(connection, pool_id, priority, now):
+        return connection.execute(
+            """
+            WITH load AS (
+                SELECT workers.pool_id, SUM(jobs.pages) AS pages
+                FROM jobs JOIN workers ON workers.id = jobs.worker_id
+                WHERE jobs.state = 'running' AND jobs.lease_until > :now
+                  AND workers.pool_id IS NOT NULL
+                GROUP BY workers.pool_id
+            )
+            SELECT workers.pool_id = :pool_id AS current_pool
+            FROM workers LEFT JOIN load ON load.pool_id = workers.pool_id
+            WHERE workers.idle_until > :now AND workers.min_priority <= :priority
+            ORDER BY COALESCE(load.pages, 0), current_pool DESC
+            LIMIT 1
+            """,
+            {"now": now, "priority": priority, "pool_id": pool_id},
+        ).fetchone()[0]
+
+    def claim(self, worker_id, min_priority=0, *, pool_id=None):
         if min_priority not in {0, 1}:
             raise ValueError("min_priority must be 0 or 1")
         now = self.clock()
+        idle_window = max(1.0, 3 * self.config.poll_seconds)
         # Idle polling is read-only except for periodic liveness refreshes.
         with self.connect() as reader:
-            seen = reader.execute("SELECT seen FROM workers WHERE id=?", (worker_id,)).fetchone()
+            worker = reader.execute(
+                "SELECT seen,pool_id,min_priority,idle_until FROM workers WHERE id=?",
+                (worker_id,),
+            ).fetchone()
             pending = reader.execute(
                 "SELECT 1 FROM jobs WHERE state='queued' AND available<=? AND priority>=? LIMIT 1",
                 (now, min_priority),
             ).fetchone()
-            if seen and seen[0] > now - min(5, self.config.lease_seconds / 3) and not pending:
+            if (
+                not pending
+                and worker
+                and worker["seen"] > now - min(5, self.config.lease_seconds / 3)
+                and worker["pool_id"] == pool_id
+                and worker["min_priority"] == min_priority
+                and (pool_id is None or (worker["idle_until"] or 0) > now + idle_window / 2)
+            ):
                 return None
         with self.transaction() as connection:
+            now = self.clock()
             self._sweep(connection, now)
-            connection.execute("INSERT OR REPLACE INTO workers VALUES (?,?)", (worker_id, now))
+            if connection.execute(
+                "SELECT 1 FROM jobs WHERE state='running' AND worker_id=? LIMIT 1", (worker_id,)
+            ).fetchone():
+                return None
+            connection.execute(
+                "INSERT INTO workers (id,seen,pool_id,min_priority,idle_until) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET seen=excluded.seen,pool_id=excluded.pool_id,"
+                "min_priority=excluded.min_priority,idle_until=excluded.idle_until",
+                (worker_id, now, pool_id, min_priority, now + idle_window if pool_id else None),
+            )
             job = connection.execute(
                 "SELECT * FROM jobs WHERE state='queued' AND available<=? "
                 "AND priority>=? ORDER BY priority DESC,queued,id "
@@ -242,6 +283,9 @@ class QueueStore(QueueDatabase):
             ).fetchone()
             if not job:
                 return None
+            if pool_id and not self._pool_can_claim(connection, pool_id, job["priority"], now):
+                return None
+            connection.execute("UPDATE workers SET idle_until=NULL WHERE id=?", (worker_id,))
             token = uuid4().hex
             connection.execute(
                 "UPDATE jobs SET state='running',attempts=attempts+1,lease_token=?,"
