@@ -200,14 +200,24 @@ def test_migration_failure_rolls_back_schema_and_all_data(tmp_path, version, mon
         ).fetchone()
 
 
-def test_upgrade_from_v4_preserves_live_worker_and_lease(tmp_path):
+@pytest.mark.parametrize("version", [4, 5])
+def test_upgrade_preserves_live_worker_and_lease(tmp_path, version):
     config, _, before = legacy_database(tmp_path, 3)
     with sqlite3.connect(config.database) as connection:
         database._migrate_jobs(connection, 3)
-        connection.execute("UPDATE schema_version SET version=4")
+        connection.execute("ALTER TABLE jobs DROP COLUMN extension")
+        if version == 5:
+            connection.execute("ALTER TABLE workers ADD COLUMN pool_id TEXT")
+            connection.execute(
+                "ALTER TABLE workers ADD COLUMN min_priority INTEGER NOT NULL DEFAULT 0"
+            )
+            connection.execute("ALTER TABLE workers ADD COLUMN idle_until REAL")
+        connection.execute("UPDATE schema_version SET version=?", (version,))
     store = QueueStore(Settings(), config, clock=lambda: 100)
     running = next(row for row in before if row["state"] == "running")
-    assert store.check_lease(running["id"], running["lease_token"])["worker_id"] == "worker"
+    job = store.check_lease(running["id"], running["lease_token"])
+    assert job["worker_id"] == "worker"
+    assert job["extension"] == "pdf"
     with store.connect() as connection:
         worker = connection.execute("SELECT * FROM workers WHERE id='worker'").fetchone()
         assert worker["seen"] == 90

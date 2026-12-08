@@ -157,6 +157,7 @@ class QueueStore(QueueDatabase):
         upload_token=None,
         options=None,
         priority=0,
+        extension="pdf",
     ):
         now = self.clock()
         options = options or ParseOptions()
@@ -189,8 +190,8 @@ class QueueStore(QueueDatabase):
             dedup = fingerprint if not disable_cache else None
             connection.execute(
                 "INSERT INTO jobs (id,dedup_key,input_key,"
-                "tier,encode_img,pages,priority,state,created,queued,available,parse_options) "
-                "VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?)",
+                "tier,encode_img,pages,priority,state,created,queued,available,parse_options,"
+                "extension) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?)",
                 (
                     job_id,
                     dedup,
@@ -203,6 +204,7 @@ class QueueStore(QueueDatabase):
                     now,
                     now,
                     options.to_json(),
+                    extension,
                 ),
             )
             self._counter(connection, "submitted")
@@ -336,15 +338,18 @@ class QueueStore(QueueDatabase):
                 return False
             if job["state"] == "succeeded":
                 return True
-            if pages != job["pages"]:
+            if job["extension"] == "pdf" and pages != job["pages"]:
                 self._garbage(connection, key)
                 self._retry(connection, job, "page_mismatch", self.clock())
+                return False
+            if job["extension"] != "pdf" and pages > self.settings.max_pages:
+                self._terminal(connection, job, "page_limit_exceeded", self.clock())
                 return False
             now = self.clock()
             connection.execute(
                 "UPDATE jobs SET state='succeeded',output_key=?,finished=?,"
-                "completed_token=?,lease_token=NULL,lease_until=NULL,error=NULL WHERE id=?",
-                (key, now, token, job_id),
+                "completed_token=?,pages=?,lease_token=NULL,lease_until=NULL,error=NULL WHERE id=?",
+                (key, now, token, pages, job_id),
             )
             self._observe(connection, job["tier"], timings)
             self._observe(connection, job["tier"], {"job.total": now - job["created"]})

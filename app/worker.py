@@ -16,7 +16,7 @@ import httpx
 
 from app.config import QueueSettings, Settings
 from app.models import WORKER_PROTOCOL_VERSION, ParseOptions
-from app.parser.engine import parse_pdf, warmup
+from app.parser.engine import parse_document, warmup
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ class Worker:
         settings,
         queue_settings,
         *,
-        parse=parse_pdf,
+        parse=parse_document,
         warmup=warmup,
         client=None,
         fatal_exit=os._exit,
@@ -93,8 +93,14 @@ class Worker:
             payload = response.content
             download_seconds = time.perf_counter() - download_started
             parse_started = time.perf_counter()
+            extension = job["extension"]
+            format_options = {} if extension == "pdf" else {"extension": extension}
             result = self.parse(
-                payload, job["encode_img"], job["tier"], ParseOptions(**job["parse_options"])
+                payload,
+                job["encode_img"],
+                job["tier"],
+                ParseOptions(**job["parse_options"]),
+                **format_options,
             )
             parse_seconds = time.perf_counter() - parse_started
             if lost.is_set():
@@ -209,7 +215,7 @@ def main():
 RESTART_DELAY_SECONDS = 5
 
 
-def run_worker_process(settings, queue_settings, *, pool_id=None, parse=parse_pdf):
+def run_worker_process(settings, queue_settings, *, pool_id=None, parse=parse_document):
     # Models and HTTP clients are created after spawn, never inherited from a
     # parent that may already have initialized CUDA or native library locks.
 

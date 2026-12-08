@@ -144,7 +144,7 @@ def test_http_async_lifecycle_authentication_metrics_and_reuse(configuration):
                 "worker_id": uuid4().hex,
                 "model_revision": config.model_revision,
                 "mineru_version": version("mineru"),
-                "protocol_version": 3,
+                "protocol_version": 4,
             },
         ).json()
         lease = {**headers, "X-Task-Lease": claimed["lease_token"]}

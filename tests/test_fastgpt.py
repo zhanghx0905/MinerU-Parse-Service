@@ -5,6 +5,7 @@ import json
 import threading
 from dataclasses import replace
 from importlib.metadata import version
+from io import BytesIO
 from uuid import uuid4
 
 import httpx
@@ -217,7 +218,7 @@ def test_fastgpt_diagnostic_codes(queue_app, route, kind, expected):
         writer.write(output)
         payload = output.getvalue()
     if kind == "wrong-type":
-        filename = "file.docx"
+        filename = "file.zip"
     app, _, _ = queue_app
     with TestClient(app) as client:
         response = client.post(route, files={"file": (filename, payload)})
@@ -226,6 +227,60 @@ def test_fastgpt_diagnostic_codes(queue_app, route, kind, expected):
         assert body["statusText"] == expected
         assert body["error"] and body["success"] is False
         assert client.get("/health").json()["pending"] == 0
+
+
+@pytest.mark.parametrize(
+    "filename,payload,expected",
+    [
+        ("report.CSV", b"Item,Quantity\nApples,10\nPears,20\n", "Apples"),
+        ("report.html", b"<html><body><h1>Quarterly report</h1></body></html>", "Quarterly"),
+        ("report.rtf", rb"{\rtf1\ansi Quarterly report\par}", "Quarterly"),
+        ("report.pptx", None, "Quarterly"),
+    ],
+)
+def test_native_document_runs_through_fastgpt_and_durable_worker(
+    queue_app, filename, payload, expected
+):
+    app, settings, config = queue_app
+    expected_pages = 1
+    if payload is None:
+        from pptx import Presentation
+
+        slides = Presentation()
+        for title in ("Quarterly report", "Appendix"):
+            slides.slides.add_slide(slides.slide_layouts[0]).shapes.title.text = title
+        stream = BytesIO()
+        slides.save(stream)
+        payload = stream.getvalue()
+        expected_pages = 2
+    with TestClient(app) as client:
+        client.headers["Authorization"] = "Bearer " + config.worker_token
+        worker = Worker(settings, config, client=client)
+        stop = threading.Event()
+
+        def run_worker():
+            while not stop.wait(0.005):
+                if job := worker.claim():
+                    assert job["tier"] == "flash"
+                    assert job["extension"] == filename.rsplit(".", 1)[1].lower()
+                    worker.execute(job)
+
+        thread = threading.Thread(target=run_worker)
+        thread.start()
+        try:
+            response = client.post(
+                "/v2/parse/file?tier=advanced", files={"file": (filename, payload)}
+            )
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert expected in result["markdown"]
+        assert result["pages"] == expected_pages
+        reused = client.post("/jobs", files={"file": (filename, payload)}).json()
+        assert reused["id"] == response.headers["X-Task-ID"]
+        assert reused["reused"] and reused["pages"] == result["pages"]
 
 
 def test_worker_retries_transfer_backpressure_without_reparsing(queue_app):

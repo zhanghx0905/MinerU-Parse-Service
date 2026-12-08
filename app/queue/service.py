@@ -9,7 +9,7 @@ from time import perf_counter
 
 from starlette.concurrency import run_in_threadpool
 
-from app.models import ParseOptions, ParseOutput, Tier
+from app.models import DocumentLimitExceeded, ParseOptions, ParseOutput, Tier
 
 logger = logging.getLogger(__name__)
 
@@ -18,10 +18,18 @@ OUTPUT_REVISION = 2
 
 
 def content_fingerprint(
-    payload: bytes, tier: Tier, encode_img: bool, options: ParseOptions, model_revision: str
+    payload: bytes,
+    tier: Tier,
+    encode_img: bool,
+    options: ParseOptions,
+    model_revision: str,
+    *,
+    extension="pdf",
 ) -> str:
     """Identify reusable work by all output options and implementation/model revisions."""
     digest = hashlib.sha256(payload)
+    if extension != "pdf":
+        digest.update(b"\0" + extension.encode() + b"\0")
     digest.update(
         json.dumps(
             [
@@ -64,10 +72,12 @@ class QueueService:
         timings,
         options: ParseOptions,
         priority=0,
+        extension="pdf",
     ):
         fingerprint = content_fingerprint(
-            payload, tier, encode_img, options, self.config.model_revision
+            payload, tier, encode_img, options, self.config.model_revision, extension=extension
         )
+        # A stable key lets upload recovery find the object before a job records its format.
         input_key = f"inputs/{upload_token}.pdf"
         started = perf_counter()
         await run_in_threadpool(self.storage.put, input_key, payload)
@@ -84,6 +94,7 @@ class QueueService:
             upload_token=upload_token,
             options=options,
             priority=priority,
+            extension=extension,
         )
         try:
             await run_in_threadpool(self.store.observe, tier, measurements)
@@ -99,8 +110,13 @@ class QueueService:
         async def poll():
             while True:
                 job = await run_in_threadpool(self.store.get, job_id)
+                if job and job["error"] == "page_limit_exceeded":
+                    raise DocumentLimitExceeded(
+                        f"Document exceeds {self.settings.max_pages} parsed pages",
+                        "invalidParseFile",
+                    )
                 if not job or job["state"] == "failed":
-                    raise JobFailed("PDF parsing failed")
+                    raise JobFailed("Document parsing failed")
                 if job["state"] == "succeeded":
                     return await self.result(job)
                 await asyncio.sleep(self.config.poll_seconds)

@@ -61,7 +61,7 @@ def install_error_handlers(app):
     @app.exception_handler(Exception)
     async def unexpected_error(_request: Request, exc):
         logger.error("Request failed: %s", type(exc).__name__)
-        return error_response(500, "PDF parsing failed; see server logs")
+        return error_response(500, "Document parsing failed; see server logs")
 
     @app.exception_handler(InvalidDocument)
     async def invalid_document(_request: Request, exc):

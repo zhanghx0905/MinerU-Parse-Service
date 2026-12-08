@@ -1,6 +1,6 @@
 # 代码结构与本地开发
 
-服务 1.4.1+mineru.4.2.3 使用 MinerU 4.2.3、DocVortex 0.6.24、worker 协议 3 和 SQLite schema 5。HTTP 请求统一进入持久队列，API 进程只负责协调与本地文件，GPU 子进程串行执行文档解析。
+服务 1.4.1+mineru.4.2.3 使用 MinerU 4.2.3、DocVortex 0.6.24、worker 协议 4 和 SQLite schema 6。HTTP 请求统一进入持久队列，API 进程只负责协调与本地文件，GPU 子进程串行执行文档解析。
 
 ## 代码入口
 

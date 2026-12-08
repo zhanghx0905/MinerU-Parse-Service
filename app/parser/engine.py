@@ -40,15 +40,36 @@ def warmup(tier: Tier):
 
 
 def parse_pdf(pdf_bytes: bytes, encode_img: bool, tier: Tier, options: ParseOptions) -> ParseOutput:
-    from mineru import MinerUParser
+    return parse_document(pdf_bytes, encode_img, tier, options)
 
+
+def parse_document(
+    payload: bytes, encode_img: bool, tier: Tier, options: ParseOptions, *, extension="pdf"
+) -> ParseOutput:
+    from docvortex.document.contracts import HtmlSourceContext
+    from mineru import MinerUParser
+    from mineru.filetypes import PARSEABLE_EXTENSIONS, file_type_for_extension
+    from mineru.parser.file_type import guess_suffix_by_path
+
+    if extension not in PARSEABLE_EXTENSIONS:
+        raise ValueError("Unsupported input extension")
     with TemporaryDirectory(prefix="mineru-") as directory:
-        path = Path(directory) / "document.pdf"
-        path.write_bytes(pdf_bytes)
+        path = Path(directory) / f"document.{extension}"
+        path.write_bytes(payload)
+        source_context = None
+        if extension != "pdf":
+            file_type = file_type_for_extension(extension)
+            if file_type_for_extension(guess_suffix_by_path(path)) != file_type:
+                raise ValueError("Uploaded content does not match the file extension")
+            if file_type in {"html", "mhtml"}:
+                source_context = HtmlSourceContext()
         timings = {}
         with MinerUParser(tier=tier, image_analysis=options.image_analysis) as parser:
             with timed(timings, "sdk.total"), record_sdk_stages(timings):
-                result = parser.parse(path)
+                if source_context is None:
+                    result = parser.parse(path)
+                else:
+                    result = parser.parse(path, source_context=source_context)
         pages = len(result.pages)
         with timed(timings, "markdown.render"):
             markdown = render_result(result, encode_img, options)

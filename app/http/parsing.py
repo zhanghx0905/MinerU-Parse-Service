@@ -5,9 +5,11 @@ import io
 import logging
 import time
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from mineru.filetypes import PARSEABLE_EXTENSIONS, batch_effective_parse_tier
 from pydantic import BaseModel
 from pypdf import PdfReader
 from starlette.concurrency import run_in_threadpool
@@ -39,6 +41,7 @@ class Submission:
     disable_cache: bool
     tier: Tier
     timings: dict[str, float]
+    extension: str
     priority: int = 0
 
 
@@ -57,20 +60,30 @@ async def prepare_submission(
     """Read FastGPT form flags; existing cache/image/tier controls remain query parameters."""
     settings = request.app.state.service.settings
     try:
-        if not file.filename or not file.filename.lower().endswith(".pdf"):
-            raise ParseError(400, "Unsupported file type; upload a PDF", "unsupportedParseFileType")
+        extension = PurePath(file.filename or "").suffix.lower().removeprefix(".")
+        if extension not in PARSEABLE_EXTENSIONS:
+            raise ParseError(400, "Unsupported file type", "unsupportedParseFileType")
         payload = await file.read(settings.max_upload_bytes + 1)
         if len(payload) > settings.max_upload_bytes:
-            raise ParseError(413, "Uploaded PDF is too large", "invalidParseFile")
+            raise ParseError(413, "Uploaded file is too large", "invalidParseFile")
+        if not payload:
+            if extension == "pdf":
+                raise InvalidDocument("Invalid PDF signature", "pdfCorrupted")
+            raise InvalidDocument("Uploaded file is empty", "invalidParseFile")
         started = time.perf_counter()
-        pages = await run_in_threadpool(validate_pdf, payload, settings.max_pages)
+        pages = (
+            await run_in_threadpool(validate_pdf, payload, settings.max_pages)
+            if extension == "pdf"
+            else 1
+        )
         return Submission(
             payload=payload,
             pages=pages,
             options=ParseOptions(keep_header_footer, keep_appendix, image_analysis, chart_analysis),
             encode_img=encode_img,
             disable_cache=disable_cache,
-            tier=tier or settings.tier,
+            tier=batch_effective_parse_tier(tier or settings.tier, extension),
+            extension=extension,
             priority=priority,
             timings={
                 "api.validate": time.perf_counter() - started,
@@ -104,6 +117,7 @@ async def submit_durable(request, submission):
             timings=submission.timings,
             options=submission.options,
             priority=submission.priority,
+            extension=submission.extension,
         )
     except ServiceBusy as exc:
         raise ParseError(503, str(exc), headers={"Retry-After": "5"}) from exc
@@ -120,7 +134,7 @@ async def parse(request: Request, submission: Annotated[Submission, Depends(prep
         submission.payload = b""
         await release_upload(request.scope["state"])
         result = await service.wait(job["id"], timeout=remaining_wait(request))
-    except HTTPException:
+    except (HTTPException, InvalidDocument):
         raise
     except ServiceBusy as exc:
         raise ParseError(503, str(exc), headers={"Retry-After": "5"}) from exc
@@ -132,14 +146,14 @@ async def parse(request: Request, submission: Annotated[Submission, Depends(prep
             headers.update({"Location": extra["status_url"], "X-Task-ID": job["id"]})
         return error_response(
             504,
-            "Timed out waiting for PDF parsing",
+            "Timed out waiting for document parsing",
             headers=headers,
             duration=time.perf_counter() - request.state.started,
             **extra,
         )
     except Exception as exc:
-        logger.warning("PDF parsing failed: %s", type(exc).__name__)
-        return error_response(500, "PDF parsing failed; see server logs")
+        logger.warning("Document parsing failed: %s", type(exc).__name__)
+        return error_response(500, "Document parsing failed; see server logs")
     finally:
         await release_upload(request.scope["state"])
 

@@ -73,7 +73,7 @@ def test_invalid_measurements_and_wrong_version_are_rejected(tmp_path):
                 "worker_id": uuid4().hex,
                 "model_revision": config.model_revision,
                 "mineru_version": version("mineru"),
-                "protocol_version": 3,
+                "protocol_version": 4,
             },
         ).json()
         headers = {
@@ -194,6 +194,7 @@ def test_worker_stops_stale_gpu_execution():
             "encode_img": True,
             "max_result_bytes": 100,
             "parse_options": {},
+            "extension": "pdf",
         }
     )
     assert exits == [70]

@@ -38,7 +38,7 @@ LEGACY_OPTIONS = ParseOptions(image_analysis=True, chart_analysis=True)
 
 @dataclass(frozen=True)
 class ParseOutput:
-    """A completed document; pages always counts input pages, even after filtering."""
+    """A completed document with the SDK page count before Markdown filtering."""
 
     markdown: str
     pages: int
@@ -65,7 +65,7 @@ class LeaseLost(Exception):
     pass
 
 
-WORKER_PROTOCOL_VERSION = 3
+WORKER_PROTOCOL_VERSION = 4
 
 STAGES = frozenset(
     {

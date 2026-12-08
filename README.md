@@ -1,8 +1,8 @@
 # MinerU PDF API
 
-基于 MinerU 4.2.3 的 PDF 转 Markdown 服务，当前版本 **1.4.1+mineru.4.2.3**。接收 PDF，异步解析并提供结果查询，也支持 FastGPT 同步接口；切块、向量化和 RAG 入库由调用方负责。
+基于 MinerU 4.2.3 的文档转 Markdown 服务，当前版本 **1.4.1+mineru.4.2.3**。接收 PDF、图片、Office 等 MinerU 支持的输入，异步解析并提供结果查询，也支持 FastGPT 同步接口；切块、向量化和 RAG 入库由调用方负责。
 
-单进程 CPU API 使用本地 SQLite WAL 保存任务，PDF 和 Markdown 保存在本地持久卷。GPU worker 容器通过 HTTP 领取任务，每个解析子进程独立加载本地模型，共享外部 vLLM 推理服务。配置统一来自环境变量，Compose 从 `.env` 注入，数据库不保存容量配置。
+单进程 CPU API 使用本地 SQLite WAL 保存任务，原始文档和 Markdown 保存在本地持久卷。GPU worker 容器通过 HTTP 领取任务，每个解析子进程独立加载本地模型，共享外部 vLLM 推理服务。配置统一来自环境变量，Compose 从 `.env` 注入，数据库不保存容量配置。
 
 ## 快速启动
 

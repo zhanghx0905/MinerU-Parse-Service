@@ -39,7 +39,9 @@ def create_app(settings: Settings | None = None, *, queue_settings: QueueSetting
                     await maintenance
 
     app = FastAPI(
-        title="MinerU PDF Service", version=version("mineru-pdf-service"), lifespan=lifespan
+        title="MinerU Document Parsing Service",
+        version=version("mineru-pdf-service"),
+        lifespan=lifespan,
     )
 
     app.add_middleware(UploadGuard, settings=settings, queue_settings=queue_settings)

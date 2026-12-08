@@ -177,7 +177,7 @@ def test_http_priority_and_reserved_claim_work_through_the_public_contract(tmp_p
             "pool_id": uuid4().hex,
             "model_revision": config.model_revision,
             "mineru_version": version("mineru"),
-            "protocol_version": 3,
+            "protocol_version": 4,
             "min_priority": 1,
         }
         headers = {"Authorization": "Bearer worker"}

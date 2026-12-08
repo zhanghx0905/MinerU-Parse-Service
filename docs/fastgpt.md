@@ -1,6 +1,6 @@
 # HTTP 与 FastGPT 接口
 
-服务只接收 PDF，输出 Markdown、原始页数和耗时。图片以 data URI 内嵌；不提供 Office 转换、向量化或 RAG 入库。
+服务使用 MinerU SDK 解析文档，输出 Markdown、页数和耗时。向量化和 RAG 入库由调用方负责。
 
 ## 业务接口
 
@@ -14,7 +14,16 @@
 | `GET /stats` | 全局队列和解析速度快照 |
 | `GET /metrics` | Prometheus 指标 |
 
-两种 POST 均使用 multipart 的 `file` 字段上传 PDF，接受相同参数。
+两种 POST 均使用 multipart 的 `file` 字段上传文件，由文件名扩展名识别输入类型，扩展名不区分大小写。
+
+| 输入 | 扩展名 |
+| --- | --- |
+| PDF、图片 | `pdf`、`png`、`jpg`、`jpeg`、`webp`、`gif`、`bmp`、`tiff`、`jp2` |
+| Word、演示文稿、电子表格、富文本 | `doc`、`docx`、`ppt`、`pptx`、`xls`、`xlsx`、`rtf`、`odt`、`ods`、`odp` |
+| 网页和网页归档 | `html`、`htm`、`shtml`、`mhtml`、`mht` |
+| 电子书、版式文档、文本表格 | `epub`、`ofd`、`csv`、`tsv` |
+
+格式清单来自 MinerU 4.2.3 SDK 的解析接口。PDF 和图片使用请求或服务默认档位，其余格式按 SDK 规则自动使用 `flash`。HTML、MHTML 解析时使用上传内容，不读取服务器本地资源。
 
 | Query 参数 | 默认值 | 含义 |
 | --- | --- | --- |
@@ -59,7 +68,7 @@ curl --fail-with-body --max-time 600 -F 'file=@example.pdf' \
 {"success":true,"message":"","markdown":"# Example","pages":2,"duration":1.23}
 ```
 
-`pages` 为原 PDF 页数；过滤附录不会减少它。过滤后允许空 Markdown。`duration` 单位为秒：同步接口计算服务端接收、校验、提交和等待的总时间；异步结果计算任务入队至完成的时间。
+`pages` 对 PDF 表示原始页数，对其他格式表示 SDK 返回的页数。过滤附录不会减少页数，过滤后允许空 Markdown。异步任务状态包含 `extension`，非 PDF 任务在完成前以 1 页估算。同步的 `duration` 为接收、校验、提交和等待的总秒数，异步的 `duration` 为任务入队至完成的秒数。
 
 默认 `REQUEST_TIMEOUT=540` 秒，同步等待扣除上传、校验和提交耗时。超时返回 504，并附 `id / status_url / result_url`、`Location` 和 `X-Task-ID`；已经入队的任务继续执行。调用方需要自行查询结果，网络断开不代表任务未提交；默认重试可依靠内容指纹复用；`disable_cache=true` 的提交需自行处理重复任务。
 
@@ -67,7 +76,7 @@ curl --fail-with-body --max-time 600 -F 'file=@example.pdf' \
 
 设置 `PDF_API_KEY` 后，解析、提交、状态、结果和 `/stats` 请求需携带 `Authorization: Bearer <key>`。`/health` 和 `/metrics` 保持可读；密钥留空时公开业务接口不启用鉴权。
 
-FastGPT 的 `customPdfParse.url` 指向 `/v2/parse/file`，`customPdfParse.key` 使用相同的 `PDF_API_KEY`。`DOCUMENT_PARSE_PROVIDER=sangfor` 路径只将 `pdf` 扩展名交给本服务。调用方的私网地址、SSRF 和图片转存策略需要在调用方配置；图片未转存时的保留行为也由调用方决定。
+FastGPT 的 `CUSTOM_PDF_PARSE_URL`（旧版本为 `customPdfParse.url`）指向 `/v2/parse/file`，密钥使用相同的 `PDF_API_KEY`。增强 PDF 解析入口只转发 PDF。要让 FastGPT 把其他格式交给本服务，需要在调用方的文件解析路由中转发这些扩展名，或者直接以 multipart 请求调用本接口。[FastGPT 配置文档](https://github.com/labring/FastGPT/blob/main/document/content/self-host/config/env.en.mdx#enhanced-pdf-parsing)
 
 `WORKER_API_TOKEN` 仅保护 `/internal/` 的 worker 协调接口，与业务凭据独立。内部协议要求解析器版本、模型标识和 worker 协议一致，不供业务方提交解析请求。
 
@@ -77,7 +86,7 @@ FastGPT 的 `customPdfParse.url` 指向 `/v2/parse/file`，`customPdfParse.key` 
 
 | HTTP | 场景 | 调用方处理 |
 | --- | --- | --- |
-| 400 | 非 PDF、损坏、加密或空文档 | 修正输入 |
+| 400 | 扩展名不受支持、空文件、损坏或加密的 PDF | 修正输入 |
 | 401 | 凭据缺失或错误 | 使用对应接口的凭据 |
 | 404 | 任务不存在或已清理 | 检查 ID 和保留期 |
 | 409 | 读取失败任务的结果 | 处理解析失败，修正原因后重新提交 |
@@ -86,4 +95,4 @@ FastGPT 的 `customPdfParse.url` 指向 `/v2/parse/file`，`customPdfParse.key` 
 | 503 | 上传、同步等待、传输或队列容量满 | 按 `Retry-After` 退避 |
 | 504 | 同步等待超时 | 使用响应中的任务地址继续查询 |
 
-稳定诊断码包括 `pdfEncrypted`、`pdfCorrupted`、`unsupportedParseFileType`、`invalidParseFile`、`pdfParseFailed`。`PDF exceeds 2000 pages` 是入口 413 校验，不占用解析 worker；入队后的 `parse_error`、租约失效和存储错误见[调度与故障处理](scheduling.md#5-异常情况如何处理)。
+稳定诊断码包括 `pdfEncrypted`、`pdfCorrupted`、`unsupportedParseFileType`、`invalidParseFile`、`pdfParseFailed`。PDF 页数在上传时检查；其他格式由 worker 验证内容并解析后检查页数。超页数的非 PDF 同步请求返回 413，异步任务进入 `failed` 并记录 `page_limit_exceeded`。其他入队后故障见[调度与故障处理](scheduling.md#5-异常情况如何处理)。

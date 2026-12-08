@@ -10,7 +10,7 @@ from threading import Lock
 
 from app.models import LEGACY_OPTIONS, TIERS
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _JOBS = """
 CREATE TABLE jobs (
     id TEXT PRIMARY KEY, dedup_key TEXT UNIQUE,
@@ -20,7 +20,8 @@ CREATE TABLE jobs (
     state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
     lease_token TEXT, completed_token TEXT, lease_until REAL, worker_id TEXT,
     created REAL NOT NULL, queued REAL NOT NULL, available REAL NOT NULL,
-    finished REAL, error TEXT, parse_options TEXT NOT NULL
+    finished REAL, error TEXT, parse_options TEXT NOT NULL,
+    extension TEXT NOT NULL DEFAULT 'pdf'
 )
 """
 _SCHEMA = """
@@ -78,7 +79,7 @@ def _migrate_jobs(connection, version):
     connection.execute(_JOBS.replace("CREATE TABLE jobs", "CREATE TABLE jobs_new"))
     old = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
     columns = [row[1] for row in connection.execute("PRAGMA table_info(jobs_new)")]
-    defaults = {"priority": "0", "parse_options": "?"}
+    defaults = {"priority": "0", "parse_options": "?", "extension": "'pdf'"}
     expressions = []
     parameters = []
     for name in columns:
@@ -118,10 +119,14 @@ class QueueDatabase:
             ).fetchone()
             if existing:
                 row = connection.execute("SELECT version FROM schema_version").fetchone()
-                if row is None or row[0] not in {1, 2, 3, 4, SCHEMA_VERSION}:
+                if row is None or row[0] not in {1, 2, 3, 4, 5, SCHEMA_VERSION}:
                     raise ValueError("Unsupported queue schema version")
                 if row[0] < 4:
                     _migrate_jobs(connection, row[0])
+                elif row[0] < 6:
+                    connection.execute(
+                        "ALTER TABLE jobs ADD COLUMN extension TEXT NOT NULL DEFAULT 'pdf'"
+                    )
                 if row[0] < 5:
                     connection.execute("ALTER TABLE workers ADD COLUMN pool_id TEXT")
                     connection.execute(

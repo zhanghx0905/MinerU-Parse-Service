@@ -6,7 +6,8 @@ import time
 from importlib.metadata import version
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Path, Request
+from fastapi import APIRouter, Header, HTTPException, Path, Query, Request
+from mineru.filetypes import mime_type_for_extension
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
@@ -34,6 +35,7 @@ def public_job(job):
                 "priority",
                 "encode_img",
                 "pages",
+                "extension",
                 "attempts",
                 "created",
                 "finished",
@@ -105,7 +107,8 @@ async def claim(body: Claim, request: Request):
     if job is None:
         return Response(status_code=204)
     return {
-        key: job[key] for key in ("id", "lease_token", "tier", "encode_img", "pages", "attempts")
+        key: job[key]
+        for key in ("id", "lease_token", "tier", "encode_img", "pages", "attempts", "extension")
     } | {
         "encode_img": bool(job["encode_img"]),
         "parse_options": ParseOptions.from_json(job["parse_options"]).to_dict(),
@@ -140,11 +143,13 @@ async def job_input(job_id: JobID, request: Request, token: Lease):
     if job["state"] != "running":
         raise HTTPException(409, "Task is already complete")
     content = await run_in_threadpool(service.storage.get, job["input_key"])
-    return Response(content, media_type="application/pdf")
+    return Response(content, media_type=mime_type_for_extension(job["extension"]))
 
 
 @router.post("/internal/jobs/{job_id}/complete")
-async def complete(job_id: JobID, request: Request, token: Lease, pages: int):
+async def complete(
+    job_id: JobID, request: Request, token: Lease, pages: Annotated[int, Query(ge=0)]
+):
     service, job = await leased_job(request, job_id, token)
     if job["state"] == "succeeded":
         return {"accepted": True}

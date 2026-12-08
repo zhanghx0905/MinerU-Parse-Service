@@ -10,7 +10,7 @@
 | 双卡 | `compose.yaml:compose.scale.yaml` | 2 / 2 | 4 / 0 |
 | 四卡 | `compose.yaml:compose.quad.yaml` | 4 / 4 | 8 / 2 |
 
-所有模式另有 1 个 CPU API 和 1 个 VLM 网关。每个 worker 容器启动一个轻量监督进程，再用 `spawn` 启动解析子进程；每个子进程同时处理一份 PDF，独立持有本地模型和 SDK 锁。vLLM 服务按 GPU 运行，由这些解析进程共享。
+所有模式另有 1 个 CPU API 和 1 个 VLM 网关。每个 worker 容器启动一个轻量监督进程，再用 `spawn` 启动解析子进程；每个子进程同时处理一份文档，独立持有本地模型和 SDK 锁。vLLM 服务按 GPU 运行，由这些解析进程共享。
 
 SQLite 和本地对象目录只由唯一的 API 进程访问。启动第二个 API 打开同一数据库会被进程锁拒绝；Compose 固定 `--workers 1`。数据库必须放在协调主机本地持久磁盘，不支持多主机通过 NFS 打开同一 WAL 文件。解析 worker 可以跨主机扩容；当前没有控制平面自动故障转移或自动扩缩容。
 
@@ -73,7 +73,7 @@ docker compose ps
 | `QUEUE_MAX_UPLOADS` | 64 | 上传、校验、输入存储中的并发请求 |
 | `QUEUE_MAX_SYNC_WAITERS` | 64 | 同步 HTTP 在途请求 |
 | `QUEUE_MAX_TRANSFERS` | 64 | 结果下载及 worker 文件传输并发 |
-| `MAX_UPLOAD_BYTES` / `MAX_PAGES` | 209715200 / 2000 | 单份 PDF 大小、页数上限，超限返回 413 |
+| `MAX_UPLOAD_BYTES` / `MAX_PAGES` | 209715200 / 2000 | 单份文件大小、页数上限。PDF 上传时检查页数，其他格式解析后检查 |
 | `REQUEST_TIMEOUT` | 540 | 同步请求总等待预算，不取消持久任务 |
 | `QUEUE_UPLOAD_SECONDS` / `QUEUE_TRANSFER_SECONDS` | 120 / 120 | 接收请求体与文件传输期限 |
 | `QUEUE_MAX_QUEUE_SECONDS` | 0 | 0 表示排队不过期；正数才启用队列超时 |
@@ -113,9 +113,9 @@ Compose 项目名决定数据卷名称，已有部署必须保留 `COMPOSE_PROJE
 ### 旧版本升级
 
 1. 暂停提交、排空任务，备份数据库与对象文件，停止旧 API 和全部 worker。
-2. 构建并启动同版本 API / worker。schema 1/2/3/4 自动事务迁移至 5，保留任务、结果、租约、上传恢复记录、垃圾清单和累计统计；schema 1 保留原解析选项并取消旧结果的复用资格。
+2. 构建并启动同版本 API / worker。schema 1/2/3/4/5 自动事务迁移至 6，保留任务、结果、租约、上传恢复记录、垃圾清单和累计统计；schema 1 保留原解析选项并取消旧结果的复用资格。
 3. 从 schema 1/2/3 升级时，迁移删除客户端幂等表、HTTP 等待/传输名额表、旧容量表，以及不再消费的任务指纹副本、开始时间、原始阶段计时和缓存预算字段。汇总阶段直方图与成功速度统计保留。迁移失败回滚，未知 schema 拒绝启动。
-4. 删除旧 `.env` 中的 `SERVICE_MODE`、`API_PROCESSES`、`CACHE_BYTES`、`CACHE_TTL`、`OBJECT_STORAGE`、S3/AWS 配置和旧 `QUEUE_MAX_WORK`。当前只支持本地存储、单 API；worker 入口改为 `python -m app.worker`，协议仍为 3。
+4. 删除旧 `.env` 中的 `SERVICE_MODE`、`API_PROCESSES`、`CACHE_BYTES`、`CACHE_TTL`、`OBJECT_STORAGE`、S3/AWS 配置和旧 `QUEUE_MAX_WORK`。当前只支持本地存储、单 API；worker 入口改为 `python -m app.worker`，协议为 4。
 5. 预热后用实际 PDF 验证接口，再恢复流量。结果复用期统一为 `QUEUE_RETENTION_SECONDS`，默认一天；需要重算时使用 `disable_cache=true`。迁移后回退需停止新服务并恢复升级前备份。
 
 模型或解析器升级时同步更新权重、API、worker 和 `MODEL_REVISION`，先排空旧任务。服务校验版本标识，不自动为旧任务挑选旧模型。
